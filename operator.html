@@ -631,7 +631,7 @@ function syncStatePower(prevRelay) {
 // its own throttle (and never above the current core level on core alone).
 // the 67 / 33 bands come from pctTier() in ship-model.js (one rule for the whole ship)
 const TIER_CSS = ['var(--g1)', 'var(--yellow)', 'var(--red)'];
-const intColor = p => TIER_CSS[pctTier(p)];
+const intColor = p => (pctTier(p) ? TIER_CSS[pctTier(p)] : '');   // healthy text keeps its default colour
 function renderPower() {
   const core = coreFromReactor(state.damage);
   state.power.core = core;

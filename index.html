@@ -216,7 +216,7 @@
     <div class="frame oview">
       <div class="vlabel">DORSAL</div><div class="tag">TOP</div>
       <canvas id="cv-top"></canvas><div class="scan"></div>
-      <div class="oinfo"><span>BEAM</span><span>ENG <b id="ot-eng">ONLINE</b></span></div>
+      <div class="oinfo"><span>BEAM</span><span>ENG <b id="ot-eng">NOMINAL</b></span></div>
     </div>
     <div class="frame oview">
       <div class="vlabel">PORT</div><div class="tag">SIDE</div>
@@ -1239,8 +1239,13 @@ requestAnimationFrame(tick);
 //  LIVE READOUTS — driven by the dashboard's localStorage state
 // ===================================================================
 function band(v) {                       // effective system power 0-100% → status + colour
-  const t = pctTier(v);                  // 67–100 ONLINE · 34–66 DAMAGED · 0–33 OFFLINE
-  return { label: TIER_LABEL[t], c: TIER_COLOR[t] };
+  // colours follow the ship-wide pctTier rule: 67–100 normal · 34–66 yellow (damaged) · 0–33 red (offline)
+  const c = TIER_COLOR[pctTier(v)];
+  if (v <= 0)   return { label: 'OFFLINE',  c };
+  if (v <= 33)  return { label: 'CRITICAL', c };
+  if (v <= 66)  return { label: 'DAMAGED',  c };
+  if (v < 100)  return { label: 'PARTIAL',  c };
+  return          { label: 'NOMINAL',  c };
 }
 const HULL = {
   NOMINAL:  { c: '#4ade80', sub: 'all sections green' },
