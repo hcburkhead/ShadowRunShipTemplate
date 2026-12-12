@@ -216,7 +216,7 @@
     <div class="frame oview">
       <div class="vlabel">DORSAL</div><div class="tag">TOP</div>
       <canvas id="cv-top"></canvas><div class="scan"></div>
-      <div class="oinfo"><span>BEAM</span><span>ENG <b id="ot-eng">NOMINAL</b></span></div>
+      <div class="oinfo"><span>BEAM</span><span>ENG <b id="ot-eng">ONLINE</b></span></div>
     </div>
     <div class="frame oview">
       <div class="vlabel">PORT</div><div class="tag">SIDE</div>
@@ -280,7 +280,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { FBXLoader } from './vendor/FBXLoader.js';
-import { buildRooms } from './ship-rooms.js?v=4';   // ship interiors (bridge, command offices, engine room)
+import { buildRooms } from './ship-rooms.js?v=5';   // ship interiors (bridge, command offices, engine room)
 import { buildFigure } from './crew-figures.js?v=14';   // bump ?v when crew-figures.js changes
 import { CREW, normCrew, crewFreePos, SYS_KEYS, MAXPWR_REDLINE, SYNC_KEYS, clamp,
          coreFromReactor, normThrottle, shieldPower, shipIntegrity, normalizeAux,

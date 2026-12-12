@@ -1504,7 +1504,7 @@ addEventListener('storage', () => { reloadState(); renderAll(); });
     onValue(ref(db, 'shipTerminal'),    s => { const d = s.val(); if (d) { mirrorLocal('shipTerminal', d); state.term = normTerm(d); renderTerm(); } });
     onValue(ref(db, 'shipDestruct'),    s => { const d = s.val(); if (d) { mirrorLocal('shipDestruct', d); state.destruct = normDestruct(d); renderDestruct(); } });
     onValue(ref(db, 'shipCrew'),        s => { const d = s.val(); if (d) { mirrorLocal('shipCrew', d); state.crew = normCrew(d); renderCrew(); } });
-    onValue(ref(db, 'shipBreaker'),     s => { const d = s.val(); if (d) { mirrorLocal('shipBreaker', d); state.breaker = normBreaker(d); renderBreaker(); } });
+    onValue(ref(db, 'shipBreaker'),     s => { const d = s.val(); if (d) { mirrorLocal('shipBreaker', d); state.breaker = normBreaker(d); renderBreaker(); renderPower(); renderRoute(); renderTerm(); } });   // relay states gate power / aux / terminal
     onValue(ref(db, 'shipCommand'),     s => handleRemoteCommand(s.val()));   // GAS / Sheets remote commands
   } catch (e) {
     console.warn('[operator] Firebase unavailable — local/BroadcastChannel only.', e);
