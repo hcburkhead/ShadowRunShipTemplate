@@ -22,8 +22,11 @@ import * as THREE from './vendor/three.module.js';
 const ROOM = 0x9ad7ff, CORE = 0x6df3ff, PATH = 0xc8e6ff, DECK = 0x7fb8d8, MARK = 0xfacc15;
 const edgeMat = (color, op = 0.55) => new THREE.LineBasicMaterial({ color, transparent: true, opacity: op,
   blending: THREE.AdditiveBlending, depthWrite: false });
+// forceSinglePass: a transparent DoubleSide material is otherwise drawn twice (back, then front)
+// and three.js recompiles its program lookup on both passes, for every object, every frame.
+// With additive blending and no depth writes, one pass looks identical.
 const fillMat = (color, op = 0.035) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: op,
-  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
 
 // Dedicated shared materials for office geometry to allow dynamic zoom-based fading
 const officeEdgeMat = edgeMat(ROOM, 0.35);
@@ -85,6 +88,81 @@ function labelSprite(text, w = 4.5, op = 0.6) {
   x.fillStyle = 'rgba(200,230,255,0.95)'; x.fillText(text, 128, 24);
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, opacity: op, depthWrite: false }));
   sp.scale.set(w, w * 0.19, 1); sp.userData.w = w; LABELS.push(sp); return sp;
+}
+
+// ---- draw-call diet: fold the static parts of the interiors into a few meshes ----
+// The interiors are ~5,000 small boxes and outlines per view, one draw call each.
+// Every part that never moves is merged into one geometry per look (same type,
+// colour, opacity, blending → one shared material), so a view draws a few dozen
+// objects instead. Parts under a mover (lift cars, spinners), sprites, plain lines
+// and the materials tick()/setState() animate keep their own objects. The targets
+// are built identically, so merged geometries are shared between them via `cache`.
+const _rel = new THREE.Matrix4(), _pv = new THREE.Vector3();
+function matKey(m, liveMats) {
+  if (liveMats.has(m) || m.map || m.vertexColors || !(m.isMeshBasicMaterial || m.isLineBasicMaterial)) return m.uuid;
+  return [m.type, m.color.getHex(), m.opacity, m.transparent, m.blending, m.side,
+          m.depthWrite, m.depthTest, m.forceSinglePass].join();
+}
+function freezeStatic(t, roots, movers, liveMats, cache) {
+  const buckets = new Map();
+  for (const root of roots) root.traverse(o => {
+    if ((o.type !== 'Mesh' && o.type !== 'LineSegments') || Array.isArray(o.material) || o.renderOrder) return;
+    const g = o.geometry;
+    if (!g.attributes.position || Object.keys(g.morphAttributes).length) return;
+    _rel.identity();
+    for (let n = o; n !== t; n = n.parent) {                 // transform relative to the target
+      if (movers.has(n) || !n.visible) return;
+      n.updateMatrix(); _rel.premultiply(n.matrix);
+    }
+    const key = o.type + '|' + matKey(o.material, liveMats);
+    let b = buckets.get(key);
+    if (!b) buckets.set(key, b = { type: o.type, material: o.material, parts: [], verts: 0, indexed: true });
+    const pos = g.attributes.position, arr = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      _pv.fromBufferAttribute(pos, i).applyMatrix4(_rel);
+      arr[i * 3] = _pv.x; arr[i * 3 + 1] = _pv.y; arr[i * 3 + 2] = _pv.z;
+    }
+    b.parts.push({ o, arr, index: g.index }); b.verts += pos.count;
+    if (!g.index) b.indexed = false;
+  });
+  for (const [key, b] of buckets) {
+    if (b.parts.length < 2) continue;                       // nothing to gain
+    const sig = b.verts + (b.indexed ? 'i' : '');
+    let shared = cache.get(key);
+    if (!shared || shared.sig !== sig) {
+      const geometry = new THREE.BufferGeometry();
+      if (b.indexed) {                                      // keep shared corners: positions + offset indices
+        const all = new Float32Array(b.verts * 3);
+        const idx = new (b.verts > 65535 ? Uint32Array : Uint16Array)(b.parts.reduce((s, p) => s + p.index.count, 0));
+        let v = 0, k = 0;
+        for (const { arr, index } of b.parts) {
+          all.set(arr, v * 3);
+          for (let i = 0; i < index.count; i++) idx[k++] = index.getX(i) + v;
+          v += arr.length / 3;
+        }
+        geometry.setAttribute('position', new THREE.BufferAttribute(all, 3));
+        geometry.setIndex(new THREE.BufferAttribute(idx, 1));
+      } else {                                              // some part has no index: expand every part
+        const n = b.parts.reduce((s, p) => s + (p.index ? p.index.count : p.arr.length / 3), 0);
+        const all = new Float32Array(n * 3); let at = 0;
+        for (const { arr, index } of b.parts) {
+          if (!index) { all.set(arr, at); at += arr.length; continue; }
+          for (let i = 0; i < index.count; i++, at += 3) { const j = index.getX(i) * 3; all[at] = arr[j]; all[at + 1] = arr[j + 1]; all[at + 2] = arr[j + 2]; }
+        }
+        geometry.setAttribute('position', new THREE.BufferAttribute(all, 3));
+      }
+      geometry.computeBoundingSphere();
+      shared = { geometry, material: b.material, sig };
+      cache.set(key, shared);
+    }
+    for (const { o } of b.parts) o.parent.remove(o);
+    t.add(b.type === 'Mesh' ? new THREE.Mesh(shared.geometry, shared.material)
+                            : new THREE.LineSegments(shared.geometry, shared.material));
+  }
+  // drop groups the merge emptied (keeps the per-frame scene walk short)
+  const prune = g => { for (const c of [...g.children]) prune(c);
+    if (g.isGroup && !g.children.length && !movers.has(g) && g.parent) g.parent.remove(g); };
+  roots.forEach(prune);
 }
 
 // ---- scale ----
@@ -412,15 +490,22 @@ export function buildRooms(frame, targets) {
     return g;
   }
 
-  targets.forEach(t => {
-    t.add(decks());
+  const built = targets.map(t => {
+    const dk = decks(); t.add(dk);
     const br = bridge(); place(br, BR.along, 0, BR.u); t.add(br);
     const er = engineRoom(); place(er, ER.along, 0, ER.u); t.add(er);
     const co = commandOffices(); place(co, CO.along, 0, CO.u); t.add(co);
     const hg = hangar(); place(hg, (HANGAR.a0 + HANGAR.a1) / 2, 0, HANGAR.u0); t.add(hg);
     const fd = flightDeck(); place(fd, (FLIGHT.a0 + FLIGHT.a1) / 2, 0, FLIGHT.u); t.add(fd);
-    t.add(paths());
+    const pt = paths(); t.add(pt);
+    return [dk, br, er, co, hg, fd, pt];
   });
+  // merge everything static (see freezeStatic); movers and animated materials stay live
+  const movers = new Set([...spinners, ...lifts.map(l => l.car)]);
+  const liveMats = new Set([officeFillMat, officeEdgeMat, officeCoreMat,
+                            ...[...reactorCores, ...aiCores].flatMap(c => c.mats)]);
+  const mergeCache = new Map();
+  targets.forEach((t, i) => freezeStatic(t, built[i], movers, liveMats, mergeCache));
 
   // crew standing spots on the floors
   const anchors = {

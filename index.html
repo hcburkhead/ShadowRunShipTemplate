@@ -280,8 +280,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { FBXLoader } from './vendor/FBXLoader.js';
-import { buildRooms } from './ship-rooms.js?v=5';   // ship interiors (bridge, command offices, engine room)
-import { buildFigure } from './crew-figures.js?v=14';   // bump ?v when crew-figures.js changes
+import { buildRooms } from './ship-rooms.js?v=6';   // ship interiors (bridge, command offices, engine room)
+import { buildFigure } from './crew-figures.js?v=15';   // bump ?v when crew-figures.js changes
 import { CREW, normCrew, crewFreePos, SYS_KEYS, MAXPWR_REDLINE, SYNC_KEYS, clamp,
          coreFromReactor, normThrottle, shieldPower, shipIntegrity, normalizeAux,
          shipMaxPower, fmtClock, normTimerLabel, readJSON, firebaseDb,
@@ -767,7 +767,7 @@ function buildCrew(zones, targets) {
       const { group: fig, height } = buildFigure(k);
       fig.scale.setScalar(FIG_SCALE); grp.add(fig);
       const disc = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: glow, color: 0xffffff,
-        transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+        transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }));
       disc.rotation.x = -Math.PI / 2; disc.scale.set(4.4 * FIG_SCALE, 4.4 * FIG_SCALE, 1); disc.position.y = 0.05; grp.add(disc);
       const lbl = new THREE.Sprite(new THREE.SpriteMaterial({ map: tag, transparent: true, opacity: 0.6, depthWrite: false, depthTest: false }));
       lbl.scale.set(14, 3.5, 1); lbl.position.set(0, height * FIG_SCALE + 1.2, 0); grp.add(lbl);
@@ -976,8 +976,9 @@ const aft  = orthoView('cv-aft',  'aft');    // stern end-on
 // port/fore/aft have no continuous animation (persp orbits, top spins fans/drones);
 // re-render them only for a few frames after something changes, or while a
 // blinking damage dot is visible
-[port, fore, aft].forEach(v => { if (v) v.isStatic = true; });
-let staticFrames = 3, liveDots = false;
+const staticViews = [port, fore, aft].filter(Boolean);
+staticViews.forEach(v => { v.isStatic = true; });
+let staticFrames = 3, liveDots = false, staticTurn = 0;
 function bumpStatic() { staticFrames = 3; }
 
 // detect the hull's long axis + which end is the bow: the FRONT has a single
@@ -1229,9 +1230,12 @@ function tick() {
   }
   if (shipRooms) { shipRooms.tick(now / 1000); shipRooms.scaleLabels(persp.cam.position); }
   const tinted = TINT && paintTint(now);
-  const renderStatic = liveDots || tinted || staticFrames > 0;   // static views idle between changes
+  const renderStatic = tinted || staticFrames > 0;   // static views idle between changes
   if (staticFrames > 0) staticFrames--;
-  for (const v of views) if (renderStatic || !v.isStatic) v.renderer.render(v.scene, v.cam);
+  // a blinking dot only needs a slow refresh: the static views take turns, one per
+  // frame (~20 fps each), instead of all three every frame
+  const blinkTurn = !renderStatic && liveDots && staticViews.length ? staticViews[staticTurn = (staticTurn + 1) % staticViews.length] : null;
+  for (const v of views) if (renderStatic || !v.isStatic || v === blinkTurn) v.renderer.render(v.scene, v.cam);
 }
 requestAnimationFrame(tick);
 

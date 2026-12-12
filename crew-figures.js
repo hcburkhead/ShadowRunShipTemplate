@@ -26,8 +26,11 @@ import * as THREE from './vendor/three.module.js';
 const EDGE_OPACITY = 0.9, FILL_OPACITY = 0.07;
 const edgeMat = color => new THREE.LineBasicMaterial({ color, transparent: true, opacity: EDGE_OPACITY,
   blending: THREE.AdditiveBlending, depthWrite: false });
+// forceSinglePass: a transparent DoubleSide material is otherwise drawn twice (back, then front)
+// and three.js recompiles its program lookup on both passes, for every object, every frame.
+// With additive blending and no depth writes, one pass looks identical.
 const fillMat = color => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: FILL_OPACITY,
-  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
 
 const W = 0xffffff;
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -203,7 +206,7 @@ const BUILD = {
     // live cyberdeck terminal display (attached to laptop lid backboard)
     const scr = new THREE.Group(); scr.position.set(0, 4.02, 1.24); scr.rotation.x = 0.28;
     const term = new THREE.Mesh(new THREE.PlaneGeometry(0.98, 0.52), new THREE.MeshBasicMaterial({
-      map: deckTerminal().tex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+      map: deckTerminal().tex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }));
     term.position.z = -0.025;
     term.rotation.y = Math.PI;                                                  // front faces Casper (-Z)
     scr.add(term); g.add(scr);
@@ -342,7 +345,7 @@ const BUILD = {
     const hud = deckTerminalView();                                      // same canvas → scrolls in sync
     hud.repeat.set(1, 0.3); hud.offset.set(0, 0.32);
     const visorHud = new THREE.Mesh(new THREE.PlaneGeometry(0.66, 0.11), new THREE.MeshBasicMaterial({
-      map: hud, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+      map: hud, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }));
     visorHud.position.set(0, 5.0, 0.375); g.add(visorHud);
     ball(g, [0, 5.43, -0.12], 0.14);
     ring(g, [0, 5.34, -0.1], 0.11, 0.03, NEON);
