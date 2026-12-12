@@ -540,7 +540,8 @@
 import { SYS_KEYS as KEYS, AUX_MAX, BATT_MAX, MAXPWR_REDLINE, clamp,
          coreFromReactor, normThrottle, shieldPower, shipIntegrity,
          normalizeAux as normAux, shipMaxPower, canOverload, fmtClock as fmtT,
-         normTimerLabel, firebaseDb, CREW, CREW_LOCS, normCrew, crewFreePos } from './ship-model.js?v=8';
+         pctTier,
+         normTimerLabel, firebaseDb, CREW, CREW_LOCS, normCrew, crewFreePos } from './ship-model.js?v=9';
 import { BK_HIST, parseSequence, randomSequence, evaluate, isCracked, normBreaker, newBreaker,
          RESULT_GLYPH, RESULT_CLASS, BreakerBoard, RELAY_SYSTEMS, RELAY_KEYS, RELAY_WORD,
          relayLabel, relayUnlocks, relayText, repairRelay } from './signal-breaker.js?v=5';
@@ -575,18 +576,17 @@ function defaultAreas() { const o = {}; [...FANS, ...AREAS].forEach(([k]) => o[k
 // It's a tracker — the DM applies effects in-game.
 const ROUTE = [['eng', 'ENGINES'], ['drones', 'DRONES'], ['weapons', 'WEAPONS'], ['shields', 'SHIELDS']];
 
-// authoritative local state (seeded from storage, overwritten by cloud on connect)
+// authoritative local state — the defaults live here; reloadState() (below) fills
+// every key from storage at startup and on each cross-tab storage event.
 const state = {
-  power:  load('shipPowerLevels', { eng: 100, drones: 100, weapons: 100, shields: 100 }),
-  damage: load('shipDamageState', { hull: 'NOMINAL', shieldPanels: [0,0,0,0], areas: defaultAreas() }),
-  altitude: load('shipAltitude', { v: 100 }).v,
-  timer: load('shipTimer', { duration: 600, remaining: 600, running: false, endsAt: null, label: 'IMPACT' }),
-  aux: normAux(load('shipAux', {})),
+  power:  { eng: 100, drones: 100, weapons: 100, shields: 100 },
+  damage: { hull: 'NOMINAL', shieldPanels: [0,0,0,0], areas: defaultAreas() },
+  altitude: 100,
+  timer: { duration: 600, remaining: 600, running: false, endsAt: null, label: 'IMPACT' },
+  aux: normAux({}),
 };
 function load(k, def) { try { return Object.assign({}, def, JSON.parse(localStorage.getItem(k) || 'null') || {}); } catch (e) { return def; } }
-state.damage.areas = Object.assign(defaultAreas(), state.damage.areas || {});
 // normalize throttles (rescales legacy 0-25 values) + drop the retired battery key
-normPower(state.power);
 function normPower(p) { KEYS.forEach(k => p[k] = normThrottle(p[k])); delete p.battery; }
 
 let bc = null; try { bc = new BroadcastChannel('shipPowerSync'); } catch (e) {}
@@ -623,21 +623,24 @@ function syncStatePower(prevRelay) {
     if (next !== p) { state.power[k] = next; changed = true; }
   });
   if (changed) savePower();
-  renderPower(); renderRoute();
+  renderPower(); renderRoute(); renderTerm();   // the TERMINAL relay gates the terminal input too
 }
 
 // ---- core power + per-system throttle ----
 // core power is derived from ship integrity; each system runs on core, capped by
 // its own throttle (and never above the current core level on core alone).
-function intColor(p) { return p > 66 ? '' : p > 33 ? 'var(--yellow)' : 'var(--red)'; }
+// the 67 / 33 bands come from pctTier() in ship-model.js (one rule for the whole ship)
+const TIER_CSS = ['var(--g1)', 'var(--yellow)', 'var(--red)'];
+const intColor = p => TIER_CSS[pctTier(p)];
 function renderPower() {
   const core = coreFromReactor(state.damage);
   state.power.core = core;
+  const tier = pctTier(core);
   const cf = $('core-fill');
   cf.style.width = core + '%';
-  cf.style.background = core > 66 ? 'var(--g1)' : core > 33 ? 'var(--yellow)' : 'var(--red)';
+  cf.style.background = TIER_CSS[tier];
   const cv = $('core-v');
-  cv.textContent = core + '%'; cv.style.color = core > 66 ? '' : core > 33 ? 'var(--yellow)' : 'var(--red)';
+  cv.textContent = core + '%'; cv.style.color = intColor(core);
   $('pwr-total').textContent = 'CORE ' + core + '%';
   KEYS.forEach(k => {
     const cap = capFor(k);
@@ -933,7 +936,6 @@ function normTerm(raw) {
     })),
   };
 }
-state.term = normTerm(load('shipTerminal', {}));
 const saveTerm = () => pushKey('shipTerminal', state.term);
 const termIn = $('term-in'), termLog = $('term-log');
 const termLocked = () => (state.term.lockUntil || 0) > Date.now();
@@ -943,7 +945,6 @@ function termPush(m, c) { state.term.hist = [...state.term.hist, { m, c }].slice
 // command additionally demands; players have to figure it out. Empty = no
 // code required (SD works on syntax alone, as before).
 const normDestruct = raw => ({ code: String((raw && raw.code) || '').toUpperCase().trim().slice(0, 24) });
-state.destruct = normDestruct(load('shipDestruct', {}));
 const saveDestruct = () => pushKey('shipDestruct', state.destruct);
 // short fingerprint of the code (never the code itself) so the DM can verify
 // every console holds the same word without revealing it
@@ -1053,7 +1054,6 @@ setInterval(() => { if (state.term.lockUntil) renderTerm(); }, 500);   // live l
 // remote command); players crack it on the player view. State syncs as
 // shipBreaker, so every console shows the same board. No timer / attempt cap —
 // the DM locks players out by hand.
-state.breaker = normBreaker(load('shipBreaker', {}));
 const saveBreaker = () => pushKey('shipBreaker', state.breaker);
 let breakerBoard = null;   // player view only (created below, once PLAYER is known)
 let bkPeek = false;
@@ -1219,7 +1219,6 @@ function renderBreaker() {
   renderRelayAreas();
   renderRelayLocks();
   renderRelayCard();
-  renderPower(); renderRoute(); renderTerm();
   if (breakerBoard) breakerBoard.update(b);
 }
 function bkError(msg) {   // brief inline error on the DM card's status badge
@@ -1261,7 +1260,6 @@ $('bk-end').addEventListener('click', () => setBreakerStatus('off'));
 }
 
 // ---- crew locations (GM places the 4 players; display shows white dots — see ship-model.js) ----
-state.crew = normCrew(load('shipCrew', {}));
 const saveCrew = () => pushKey('shipCrew', state.crew);
 const crewSel = {};
 CREW.forEach(([k, name]) => {
@@ -1426,6 +1424,23 @@ function handleRemoteCommand(d) {
 window.shipCommand = cmd => handleRemoteCommand(
   cmd && typeof cmd === 'object' ? cmd : { id: 'local-' + Date.now() + '-' + Math.random(), at: Date.now(), cmd });
 
+// ---- one loader for every synced key (startup + cross-tab storage events) ----
+// each key falls back to the value already in `state`, so the defaults live in
+// the state literal above and nowhere else.
+function reloadState() {
+  state.power = load('shipPowerLevels', state.power); normPower(state.power);
+  state.damage = load('shipDamageState', state.damage);
+  state.damage.areas = Object.assign(defaultAreas(), state.damage.areas || {});
+  state.altitude = load('shipAltitude', { v: state.altitude }).v;
+  state.timer = load('shipTimer', state.timer);
+  state.aux = normAux(load('shipAux', state.aux));
+  state.term = normTerm(load('shipTerminal', state.term));
+  state.destruct = normDestruct(load('shipDestruct', state.destruct));
+  state.breaker = normBreaker(load('shipBreaker', state.breaker));
+  state.crew = normCrew(load('shipCrew', state.crew));
+}
+reloadState();
+
 function renderAll() { renderCrew(); renderPower(); renderRoute(); renderHull(); renderAlt(); renderTimer(); renderAreas(); renderFans(); renderShields(); renderTerm(); renderDestruct(); renderBreaker(); }
 renderAll();
 
@@ -1463,19 +1478,7 @@ if (PLAYER) {
 }
 
 // keep in sync if another local tab changes things
-addEventListener('storage', () => {
-  state.power = load('shipPowerLevels', state.power);
-  state.damage = load('shipDamageState', state.damage);
-  state.damage.areas = Object.assign(defaultAreas(), state.damage.areas || {});
-  state.altitude = load('shipAltitude', { v: state.altitude }).v;
-  state.timer = load('shipTimer', state.timer);
-  state.aux = normAux(load('shipAux', state.aux));
-  state.term = normTerm(load('shipTerminal', state.term));
-  state.destruct = normDestruct(load('shipDestruct', state.destruct));
-  state.breaker = normBreaker(load('shipBreaker', state.breaker));
-  state.crew = normCrew(load('shipCrew', state.crew));
-  renderAll();
-});
+addEventListener('storage', () => { reloadState(); renderAll(); });
 
 // ---- Firebase (dynamic import; operator both writes and reads) ----
 (async () => {

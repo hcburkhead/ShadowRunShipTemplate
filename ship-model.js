@@ -13,6 +13,15 @@ export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 // area/fan state 0 ONLINE / 1 DAMAGED / 2 OFFLINE → health 1 / 0.5 / 0
 export const areaHealth = s => (s >= 2 ? 0 : s >= 1 ? 0.5 : 1);
 
+// ONE status band for every 0-100 power reading (system slider, effective power,
+// shield power): 67–100 ONLINE · 34–66 DAMAGED · 0–33 OFFLINE. Both pages read
+// the labels and colours from here, so the thresholds exist once.
+export const pctTier = v => (v > 66 ? 0 : v > 33 ? 1 : 2);
+export const TIER_LABEL = ['ONLINE', 'DAMAGED', 'OFFLINE'];
+export const TIER_COLOR = ['#4ade80', '#facc15', '#ef4444'];
+// the same three colours as numbers for the 3D materials (one source of truth)
+export const TIER_HEX = TIER_COLOR.map(c => parseInt(c.slice(1), 16));
+
 // CORE POWER comes straight off the core reactor (its own physical system) —
 // it is NOT tied to hull/structure. Reactor ONLINE = 100%, DAMAGED = 50%,
 // OFFLINE = 0%; when it drops players fall back to AUX, then BATTERY.

@@ -280,12 +280,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { FBXLoader } from './vendor/FBXLoader.js';
-import { CREW, normCrew, crewFreePos } from './ship-model.js?v=8';
 import { buildRooms } from './ship-rooms.js?v=4';   // ship interiors (bridge, command offices, engine room)
 import { buildFigure } from './crew-figures.js?v=14';   // bump ?v when crew-figures.js changes
-import { SYS_KEYS, MAXPWR_REDLINE, SYNC_KEYS, clamp, coreFromReactor, normThrottle,
-         shieldPower, shipIntegrity, normalizeAux, shipMaxPower, fmtClock,
-         normTimerLabel, readJSON, firebaseDb } from './ship-model.js?v=8';   // ?v busts stale caches — bump on change
+import { CREW, normCrew, crewFreePos, SYS_KEYS, MAXPWR_REDLINE, SYNC_KEYS, clamp,
+         coreFromReactor, normThrottle, shieldPower, shipIntegrity, normalizeAux,
+         shipMaxPower, fmtClock, normTimerLabel, readJSON, firebaseDb,
+         pctTier, TIER_LABEL, TIER_COLOR, TIER_HEX, areaHealth } from './ship-model.js?v=9';   // ?v busts stale caches — bump on change
 
 const GREEN = 0x4ade80, DIM = 0x1c9c52, GLINT = 0xbef9d2;
 const PARAMS = new URLSearchParams(location.search);
@@ -505,7 +505,6 @@ const views = [];
 let shields = [];        // per-view 2D shield arcs, built once cameras are oriented
 let shieldRing = null;   // 3D floor ring, added under the ship in the perspective scene
 let fanGroups = [];      // spinning lift-fan blade overlays ({ g, idx })
-let fanSpeed = [1, 1, 1, 1];   // per-fan spin factor (mag-lev cohesion: 1 full / .5 slow / 0 stopped)
 let perspLift = null;    // group the perspective ship rides in (altitude + tilt)
 // ---- flight model: the DM sets/starts/stops/resets an IMPACT TIMER from the
 // operator; the display counts it down (top-right) and "impacts" at 0:00. The
@@ -674,10 +673,10 @@ function buildDroneSwarm(cx, cy, cz, spread) {
 // mag-lev cohesion: fan spin speed + blade colour track each fan's integrity
 // (100 nominal → full speed/cyan, 50 suboptimal → half/amber, 0 offline → stopped/red)
 function updateFans(s) {
-  for (let i = 0; i < 4; i++) { fanSpeed[i] = (s.engines[i] || 0) / 100; engineLift[i] = fanSpeed[i]; }
+  for (let i = 0; i < 4; i++) engineLift[i] = (s.engines[i] || 0) / 100;   // mag-lev cohesion: 1 full / .5 slow / 0 stopped
   if (crashed) return;                 // crash paints everything red — leave blades alone
   for (const { g, idx } of fanGroups) {
-    const v = s.engines[idx] || 0, col = v > 66 ? 0xbef9d2 : v > 33 ? 0xfacc15 : 0xef4444;
+    const t = pctTier(s.engines[idx] || 0), col = t ? TIER_HEX[t] : GLINT;
     for (const m of g.userData.mats) m.color.setHex(col);   // colour both blade sets
   }
 }
@@ -700,7 +699,7 @@ function droneState(s) {
 function updateDrones(s) {
   if (!droneSwarms.length) return;
   const st = droneState(s), active = st === 0;
-  const col = st === 2 ? 0xef4444 : st === 1 ? 0xfacc15 : null;
+  const col = st ? TIER_HEX[st] : null;
   for (const sw of droneSwarms) {
     sw.visible = true;
     sw.userData.active = active;
@@ -878,17 +877,13 @@ function paintTint(now) {
   tintDirty = false;
   return true;
 }
-const dotEngine = i => s => { const v = s.engines[i]; return v > 66 ? { show: false } : { show: true, color: v > 33 ? 0xfacc15 : 0xef4444 }; };
-const dotWhen   = (cond, color) => s => cond(s) ? { show: true, color } : { show: false };
-// one status rule for every system: 0 ONLINE (normal) · 1 DAMAGED (yellow) · 2 OFFLINE (red).
-// power % (sliders / effective power) bands like the lift fans: 67–100 / 34–66 / 0–33.
-const pctTier = v => (v > 66 ? 0 : v > 33 ? 1 : 2);
+const dotEngine = i => s => { const t = pctTier(s.engines[i]); return t ? { show: true, color: TIER_HEX[t] } : { show: false }; };
 // an area dot shows the worse of its damage-control state and, where the area belongs to a
 // powered system, that system's power slider (e.g. weapon batteries ← WEAPONS slider)
 const dotArea   = (key, sys) => s => {
   let v = clamp((s.areas[key] || 0) | 0, 0, 2);
   if (sys && s.throttle) v = Math.max(v, pctTier(clamp(s.throttle[sys] | 0, 0, 100)));
-  return v >= 2 ? { show: true, color: 0xef4444 } : v >= 1 ? { show: true, color: 0xfacc15 } : { show: false };
+  return v ? { show: true, color: TIER_HEX[v] } : { show: false };
 };
 
 const persp = makeView('cv-persp', (v) => {
@@ -1049,8 +1044,13 @@ function resize(v) {
   v.cam.updateProjectionMatrix();
 }
 function resizeAll() { views.forEach(resize); }
-addEventListener('resize', resizeAll);
-new ResizeObserver(resizeAll).observe(document.getElementById('console'));
+// one observer for every view: a canvas that changes size is refitted at once
+// (and the static profile views repaint for a few frames), so no per-frame
+// size check is needed in the render loop.
+const sizeObs = new ResizeObserver(entries => {
+  for (const e of entries) { const v = views.find(x => x.canvas === e.target); if (v) resize(v); }
+});
+views.forEach(v => sizeObs.observe(v.canvas));
 
 // ---- load the model once, drop a cloned wireframe into each view ----
 const loader = new FBXLoader();
@@ -1198,7 +1198,7 @@ function tick() {
   }
   updateFlight(dt);                                      // altitude + bank/pitch from lift-fan failures
   for (const { g, idx } of fanGroups) {                  // counter-rotating sets, per mag-lev cohesion
-    const sp = crashed ? 0 : dt * 4.5 * (fanSpeed[idx] || 0);   // everything stops once crashed
+    const sp = crashed ? 0 : dt * 4.5 * (engineLift[idx] || 0);   // everything stops once crashed
     g.userData.sets[0].rotation.y += sp; g.userData.sets[1].rotation.y -= sp;
   }
   for (const m of crewMarks) if (m.spin && m.grp.visible) {           // crew turntable + moving parts (perspective only)
@@ -1223,10 +1223,6 @@ function tick() {
   if (DOTS) { const bl = 0.3 + 0.7 * Math.abs(Math.sin(now / 220));   // blink only the yellow (damaged) dots
     for (const m of damageMarkers) if (m.mesh.visible)
       m.mesh.material.opacity = (m.mesh.userData.baseOp || 0.9) * (m.mesh.userData.blink ? bl : 1); }
-  for (const v of views) {                           // keep each canvas matched to its frame
-    const w = v.canvas.clientWidth, h = v.canvas.clientHeight;
-    if (w && h && (w !== v._w || h !== v._h)) { v._w = w; v._h = h; resize(v); }
-  }
   if (shieldRing) {                                  // gentle breathing on the floor ring
     const pulse = 0.7 + 0.3 * Math.sin(now / 700);
     for (const ls of shieldRing.userData.arcs) ls.material.opacity = (ls.userData.baseOp || 0.6) * pulse;
@@ -1243,12 +1239,8 @@ requestAnimationFrame(tick);
 //  LIVE READOUTS — driven by the dashboard's localStorage state
 // ===================================================================
 function band(v) {                       // effective system power 0-100% → status + colour
-  // colours follow the ship-wide rule: 67–100 normal · 34–66 yellow (damaged) · 0–33 red (offline)
-  if (v <= 0)   return { label: 'OFFLINE',  c: '#ef4444' };
-  if (v <= 33)  return { label: 'CRITICAL', c: '#ef4444' };
-  if (v <= 66)  return { label: 'DAMAGED',  c: '#facc15' };
-  if (v < 100)  return { label: 'PARTIAL',  c: '#4ade80' };
-  return          { label: 'NOMINAL',  c: '#4ade80' };
+  const t = pctTier(v);                  // 67–100 ONLINE · 34–66 DAMAGED · 0–33 OFFLINE
+  return { label: TIER_LABEL[t], c: TIER_COLOR[t] };
 }
 const HULL = {
   NOMINAL:  { c: '#4ade80', sub: 'all sections green' },
@@ -1256,7 +1248,7 @@ const HULL = {
   CRITICAL: { c: '#ef4444', sub: 'hull breach — bracing failing' },
   OFFLINE:  { c: '#ef4444', sub: 'integrity field collapsed' },
 };
-function intColor(p) { return p > 66 ? '#4ade80' : p > 33 ? '#facc15' : '#ef4444'; }
+const intColor = p => TIER_COLOR[pctTier(p)];
 
 // The power model (core-from-reactor, shield power, ship integrity, reserves,
 // max power) lives in ship-model.js, shared verbatim with the operator console.
@@ -1271,15 +1263,14 @@ ENG_IDS.forEach(id => {
   engGrid.appendChild(el);
 });
 
-const A2V = s => s >= 2 ? 0 : s >= 1 ? 50 : 100;   // area state (0/1/2) → integrity %
 function readState() {
   const pw  = readJSON('shipPowerLevels', {}) || {};
   const dmg = readJSON('shipDamageState', {}) || {};
   const a = dmg.areas;
   // engines / boosters / AI derived from the area damage map (all DM-controlled)
-  const engines  = a ? [A2V(a.fanFP), A2V(a.fanFS), A2V(a.fanAP), A2V(a.fanAS)]
+  const engines  = a ? ['fanFP', 'fanFS', 'fanAP', 'fanAS'].map(k => areaHealth(a[k]) * 100)
                      : (Array.isArray(dmg.engines)  ? dmg.engines  : [100,100,100,100]);
-  const boosters = a ? [A2V(a.boostP), A2V(a.boostS)]
+  const boosters = a ? ['boostP', 'boostS'].map(k => areaHealth(a[k]) * 100)
                      : (Array.isArray(dmg.boosters) ? dmg.boosters : [100,100]);
   // core power comes off the reactor; each system's per-system throttle (0-100,
   // legacy 0-25 rescaled) caps how much core it draws, then players' AUX/BATTERY
@@ -1320,8 +1311,6 @@ function setDot(id, c, flash) {
 // recolour the 4 shield panels (2D arcs + 3D floor ring) from their damage
 // state (N0 green/N1 yellow/N2 red); brighten with shield power, flash faint
 // red when offline.
-const SHIELD_COL = { 0: '#4ade80', 1: '#facc15', 2: '#ef4444' };
-const SHIELD_HEX = { 0: 0x4ade80, 1: 0xfacc15, 2: 0xef4444 };
 function applyShield(spIn, panelsIn) {
   let panels = panelsIn;
   if (!Array.isArray(panels)) {
@@ -1338,12 +1327,12 @@ function applyShield(spIn, panelsIn) {
     svg.style.setProperty('--o', op);
     svg.classList.toggle('offline', offline);
     arcs.forEach(arc => {                          // all four cardinal arcs always shown
-      const c = offline ? '#ef4444' : SHIELD_COL[st(arc.facing)];
+      const c = offline ? TIER_COLOR[2] : TIER_COLOR[st(arc.facing)];
       arc.el.style.stroke = c; arc.el.style.color = c;
     });
   });
   if (shieldRing) shieldRing.userData.arcs.forEach((ls, i) => {
-    ls.material.color.setHex(offline ? 0xef4444 : SHIELD_HEX[st(i)]);
+    ls.material.color.setHex(TIER_HEX[offline ? 2 : st(i)]);
     ls.userData.baseOp = offline ? 0.2 : 0.35 + 0.55 * op;
   });
 }
@@ -1371,16 +1360,14 @@ const AREA_LABELS = {
   bridge: 'BRIDGE', aiCore: 'AI CORE', reactor: 'REACTOR', droneBay: 'DRONE BAY',
   wpnFwd: 'FWD BATTERY', wpnAft: 'AFT BATTERY',
 };
-const AREA_STATE = { 0: 'ONLINE', 1: 'DAMAGED', 2: 'OFFLINE' };
 const HULL_RANK  = { NOMINAL: 0, DAMAGED: 1, CRITICAL: 2, OFFLINE: 3 };
-const ROUTE_LABELS = { eng: 'ENGINES', drones: 'DRONES', weapons: 'WEAPONS', shields: 'SHIELDS' };
 let logPrev = null;
 function logDiff(s) {
   if (!LOGVIEW) return;
   const snap = { eng: s.eng, drones: s.drones, weapons: s.weapons, shields: s.shields,
                  hull: s.hull, core: s.core, tRun: !!timerCfg.running, areas: {}, aux: {} };
   for (const k in AREA_LABELS) snap.areas[k] = Math.max(0, Math.min(2, (s.areas[k] || 0) | 0));
-  for (const k in ROUTE_LABELS) { const r = (s.aux && s.aux[k]) || { aux: 0, batt: 0 }; snap.aux[k] = Math.max(0, (r.aux | 0) + (r.batt | 0)); }
+  for (const k in SYS_LABELS) { const r = (s.aux && s.aux[k]) || { aux: 0, batt: 0 }; snap.aux[k] = Math.max(0, (r.aux | 0) + (r.batt | 0)); }
   if (!logPrev) { logPrev = snap; logEvent('▸ uplink initialized — monitoring ship systems.', 'gain'); return; }
 
   for (const k of ['eng', 'drones', 'weapons', 'shields']) {     // power: log on status-band change
@@ -1395,7 +1382,7 @@ function logDiff(s) {
     if (st !== was) {
       const recovering = st < was;
       const icon = st === 2 ? '✖' : st === 1 ? '▲' : '●';
-      logEvent(icon + ' ' + AREA_LABELS[k] + ' ' + (recovering ? 'restored — ' : '') + AREA_STATE[st],
+      logEvent(icon + ' ' + AREA_LABELS[k] + ' ' + (recovering ? 'restored — ' : '') + TIER_LABEL[st],
                st === 2 ? 'drop' : st === 1 ? 'warn' : 'gain');
     }
   }
@@ -1408,10 +1395,10 @@ function logDiff(s) {
     const down = snap.core < logPrev.core;
     logEvent((down ? '↓ ' : '↑ ') + 'CORE POWER — ' + snap.core + '%', snap.core <= 0 ? 'drop' : down ? 'warn' : 'gain');
   }
-  for (const k in ROUTE_LABELS) {                               // players routing aux/battery power to a system
+  for (const k in SYS_LABELS) {                                 // players routing aux/battery power to a system
     if (snap.aux[k] !== logPrev.aux[k]) {
       const up = snap.aux[k] > logPrev.aux[k];
-      logEvent((up ? '⚡ ' : '○ ') + ROUTE_LABELS[k] + ' reserve routed — ' + snap.aux[k] + '%', up ? 'gain' : 'warn');
+      logEvent((up ? '⚡ ' : '○ ') + SYS_LABELS[k] + ' reserve routed — ' + snap.aux[k] + '%', up ? 'gain' : 'warn');
     }
   }
   if (snap.tRun !== logPrev.tRun) {                             // DM started / stopped the countdown
@@ -1432,7 +1419,8 @@ let lastRaw = null;
 function render(force) {
   // dirty check: the whole readout pipeline is driven by these stored keys, so
   // when none of them changed (most poll ticks) there is nothing to repaint
-  const raw = SYNC_KEYS.map(k => localStorage.getItem(k)).join('\u0000');
+  let raw = null;
+  try { raw = SYNC_KEYS.map(k => localStorage.getItem(k)).join('\u0000'); } catch (e) {}
   if (!force && raw === lastRaw) return;
   lastRaw = raw;
 
@@ -1474,7 +1462,7 @@ function render(force) {
   // subsystems
   const shd = band(s.shields), drn = band(s.drones), eng = band(s.eng);
   const wpnT = pctTier(s.weapons);
-  const wpnLabel = ['ONLINE', 'DAMAGED', 'OFFLINE'][wpnT], wpnColor = ['#4ade80', '#facc15', '#ef4444'][wpnT];
+  const wpnLabel = TIER_LABEL[wpnT], wpnColor = TIER_COLOR[wpnT];
   setDot('d-shd', shd.c, false);   // critical power shows solid red, no blink
   $('s-shd').textContent = shd.label;
   $('s-shd').style.color = shd.c;
@@ -1488,8 +1476,7 @@ function render(force) {
   $('s-drn').style.color = drn.c;
 
   // AI core: ONLINE (green) / DAMAGED (yellow) / OFFLINE (red)
-  const aiLabel = s.aiCore >= 2 ? 'OFFLINE' : s.aiCore >= 1 ? 'DAMAGED' : 'ONLINE';
-  const aiColor = s.aiCore >= 2 ? '#ef4444' : s.aiCore >= 1 ? '#facc15' : '#4ade80';
+  const aiTier = clamp(s.aiCore | 0, 0, 2), aiLabel = TIER_LABEL[aiTier], aiColor = TIER_COLOR[aiTier];
   setDot('d-ai', aiColor, s.aiCore === 1);   // blink only while damaged; offline stays solid red
   $('s-ai').textContent = aiLabel;
   $('s-ai').style.color = aiColor;
@@ -1519,9 +1506,11 @@ function render(force) {
   updateDrones(s);
 }
 render(true);
+// live updates: a storage event (another tab / the operator's iframe), the
+// BroadcastChannel post the operator sends alongside each save, and the Firebase
+// mirror below. All call render(), which skips the repaint when no key changed.
 addEventListener('storage', () => render());
 let bc = null; try { bc = new BroadcastChannel('shipPowerSync'); bc.onmessage = () => render(); } catch (e) {}
-setInterval(render, 1500);   // catch same-tab updates / damage-state edits (no-op when unchanged)
 
 // ---- Firebase real-time sync ----
 // Mirrors the operator's cloud state into local storage so the display reflects
