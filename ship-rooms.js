@@ -167,8 +167,7 @@ function freezeStatic(t, roots, movers, liveMats, cache) {
 
 // ---- scale ----
 const _lp = new THREE.Vector3();
-const _v1 = new THREE.Vector3();
-const _v2 = new THREE.Vector3();
+const _v1 = new THREE.Vector3(), _ray = new THREE.Ray(), _inv = new THREE.Matrix4(), _box = new THREE.Box3();
 const shipCenter = new THREE.Vector3(0, 0, 0);
 const K = 0.2;                       // furniture is modelled in "figure units" (a person ≈ 2.75) and scaled by K
 // decks (fractions of hull height)
@@ -232,7 +231,8 @@ function jet(g, p, ry) {
 /**
  * Build the interiors and add a copy to every target scene.
  * frame = { at(along, beam, up) → THREE.Vector3 world point, bow: unit Vector3, Lh, Bh, H }
- * Returns { anchors: { key: Vector3 floor spot for crew }, setState(areas), tick(t, crewTokens), deckHeight }.
+ * Returns { anchors: { key: Vector3 floor spot for crew }, setState(areas), tick(t), deckHeight,
+ *           liftAt(target, p), liftSpot(key, target, out) } — crew riding the lifts, see below. 
  */
 export function buildRooms(frame, targets) {
   const { at, bow, Lh, Bh, H } = frame;
@@ -446,9 +446,7 @@ export function buildRooms(frame, targets) {
     box(car, S * 0.9, 0.05, S * 0.9, { p: [0, 0.03, 0] }, CORE, 0.9, 0.12);
     const frame = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(S * 0.9, DH * 0.85, S * 0.9)), edgeMat(CORE, 0.6));
     frame.position.y = DH * 0.43; car.add(frame);
-
-    // Register lift reference for passenger attachment checks
-    lifts.push({ car, h, speed: 0.12, radius: S * 0.8 });
+    lifts.push({ key: 'lift', base: L, car, h, speed: 0.12, radius: S * 0.8, floor: 0.055 });   // crew can ride it (see liftAt)
 
     // stairwell (starboard side): a switchback flight between every pair of decks
     const st = new THREE.Group(); place(st, TRUNK.along, 0.035, u0); g.add(st);
@@ -466,9 +464,7 @@ export function buildRooms(frame, targets) {
     [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([x, z]) => box(L, 0.08, h, 0.08, { p: [x * S / 2, h / 2, z * S / 2] }, MARK, 0.6, 0.04));
     const plat = new THREE.Group(); L.add(plat);
     box(plat, S * 0.95, 0.08, S * 0.95, { p: [0, 0.04, 0] }, MARK, 0.8, 0.08);
-
-    // Register aircraft lift reference
-    lifts.push({ car: plat, h, speed: 0.08, radius: S * 0.6 });
+    lifts.push({ key: 'acLift', base: L, car: plat, h, speed: 0.08, radius: S * 0.6, floor: 0.08 });
   }
   function paths() {
     const g = new THREE.Group();
@@ -491,6 +487,7 @@ export function buildRooms(frame, targets) {
   }
 
   const built = targets.map(t => {
+    const first = lifts.length;
     const dk = decks(); t.add(dk);
     const br = bridge(); place(br, BR.along, 0, BR.u); t.add(br);
     const er = engineRoom(); place(er, ER.along, 0, ER.u); t.add(er);
@@ -498,6 +495,7 @@ export function buildRooms(frame, targets) {
     const hg = hangar(); place(hg, (HANGAR.a0 + HANGAR.a1) / 2, 0, HANGAR.u0); t.add(hg);
     const fd = flightDeck(); place(fd, (FLIGHT.a0 + FLIGHT.a1) / 2, 0, FLIGHT.u); t.add(fd);
     const pt = paths(); t.add(pt);
+    for (let i = first; i < lifts.length; i++) lifts[i].target = t;   // each view has its own lift cars
     return [dk, br, er, co, hg, fd, pt];
   });
   // merge everything static (see freezeStatic); movers and animated materials stay live
@@ -545,46 +543,40 @@ export function buildRooms(frame, targets) {
       officeCoreMat.opacity = 0.85 * fade;
     },
 
-    // Call tick(t, crewTokens) every frame to animate lifts & automatically ride player tokens on the platform
-    tick(t, crewTokens = []) {
+    tick(t) {
       const k = 0.65 + 0.35 * Math.sin(t * 2.4);
       reactorCores.forEach(({ mats }) => mats.forEach((m, i) => { m.opacity = i % 2 ? 0.9 * k : 0.18 * k; }));
       spinners.forEach((s, i) => { s.rotation.y = t * (0.6 + (i % 3) * 0.25); });
+      lifts.forEach(({ car, h, speed }) => { car.position.y = h * (0.5 - 0.5 * Math.cos(t * speed)); });
+    },
 
-      // Move lift platforms vertically
-      lifts.forEach(({ car, h, speed }) => {
-        car.position.y = h * (0.5 - 0.5 * Math.cos(t * speed));
-      });
-
-      // Auto-detect player tokens on any lift platform and attach/detach them dynamically
-      if (crewTokens && crewTokens.length > 0) {
-        lifts.forEach(lift => {
-          const liftCar = lift.car;
-          liftCar.getWorldPosition(_v1);
-          const radius = lift.radius || 1.1;
-
-          crewTokens.forEach(token => {
-            if (!token) return;
-            token.getWorldPosition(_v2);
-
-            const dx = _v2.x - _v1.x;
-            const dz = _v2.z - _v1.z;
-            const horizDist = Math.sqrt(dx * dx + dz * dz);
-            const dy = _v2.y - _v1.y;
-
-            // If token is placed within the lift platform footprint
-            if (horizDist < radius && dy >= -0.4 && dy <= 2.2) {
-              if (token.parent !== liftCar) {
-                liftCar.attach(token); // Attach to lift car (moves automatically with lift)
-              }
-            } else if (token.parent === liftCar) {
-              // Detach token back to main scene if GM moves it off the lift
-              const mainScene = targets[0];
-              if (mainScene) mainScene.attach(token);
-            }
-          });
-        });
+    // ---- crew riding the lifts ('lift' = the crew lift in the trunk, 'acLift' = the aircraft lift) ----
+    // Points are in the target's own frame (the frame crew figures are placed in).
+    // liftAt: the lift whose shaft holds point p — inside the car's footprint, anywhere from one
+    // deck below the bottom stop to one deck above the top — so a figure dragged over the shaft at
+    // any deck boards it. With `ray` (world space, the pointer), a figure still BELOW a shaft also
+    // boards it when the pointer is over the shaft (pointing at the aircraft lift from a lower
+    // deck); a figure above a shaft never drops into it. Returns 'lift' | 'acLift' | null.
+    liftAt(target, p, ray) {
+      let below = null;
+      for (const l of lifts) {
+        if (l.target !== target) continue;
+        target.worldToLocal(l.base.getWorldPosition(_v1));
+        const dy = p.y - _v1.y;
+        if (Math.hypot(p.x - _v1.x, p.z - _v1.z) < l.radius && dy > -DH && dy < l.h + DH) return l.key;
+        if (!below && ray && dy <= -DH) {
+          _ray.copy(ray).applyMatrix4(_inv.copy(target.matrixWorld).invert());
+          _box.min.set(_v1.x - l.radius, _v1.y - DH, _v1.z - l.radius);
+          _box.max.set(_v1.x + l.radius, _v1.y + l.h + DH, _v1.z + l.radius);
+          if (_ray.intersectsBox(_box)) below = l.key;
+        }
       }
+      return below;
+    },
+    // liftSpot: the top of the named lift's car floor right now, in the target's frame (into out)
+    liftSpot(key, target, out) {
+      const l = lifts.find(x => x.key === key && x.target === target);
+      return l ? target.worldToLocal(l.car.localToWorld(out.set(0, l.floor, 0))) : null;
     },
   };
 }

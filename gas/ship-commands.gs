@@ -27,7 +27,8 @@
  *   STATE <SYS|ALL> <state>    set a system's state ONLINE | DAMAGED | OFFLINE (= its relay: caps the
  *                              power slider 100 / 66 / 0 and gates player controls; alias RELAY)
  *   CREW <NAME> <AREA|OFF>     place a player dot (CASPER|GIMLI|GANBOLD|RYU) at BRIDGE, AICORE,
- *                              REACTOR, DRONEBAY, WPNFWD, WPNAFT, BOOSTP, BOOSTS, FANFP… or OFF
+ *                              REACTOR, DRONEBAY, WPNFWD, WPNAFT, BOOSTP, BOOSTS, FANFP… or OFF;
+ *                              LIFT / ACLIFT puts them on the crew / aircraft lift (they ride it)
  * ─────────────────────────────────────────────────────────────────────────
  */
 

@@ -280,12 +280,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { FBXLoader } from './vendor/FBXLoader.js';
-import { buildRooms } from './ship-rooms.js?v=6';   // ship interiors (bridge, command offices, engine room)
+import { buildRooms } from './ship-rooms.js?v=7';   // ship interiors (bridge, command offices, engine room)
 import { buildFigure } from './crew-figures.js?v=15';   // bump ?v when crew-figures.js changes
 import { CREW, normCrew, crewFreePos, SYS_KEYS, MAXPWR_REDLINE, SYNC_KEYS, clamp,
          coreFromReactor, normThrottle, shieldPower, shipIntegrity, normalizeAux,
          shipMaxPower, fmtClock, normTimerLabel, readJSON, firebaseDb,
-         pctTier, TIER_LABEL, TIER_COLOR, TIER_HEX, areaHealth } from './ship-model.js?v=9';   // ?v busts stale caches — bump on change
+         pctTier, TIER_LABEL, TIER_COLOR, TIER_HEX, areaHealth } from './ship-model.js?v=10';   // ?v busts stale caches — bump on change
 
 const GREEN = 0x4ade80, DIM = 0x1c9c52, GLINT = 0xbef9d2;
 const PARAMS = new URLSearchParams(location.search);
@@ -776,14 +776,28 @@ function buildCrew(zones, targets) {
     });
   });
 }
+// crew riding a lift stand on its car: each view moves its own copy along with that view's car
+const LIFT_KEYS = ['lift', 'acLift'];
+function rideLift(m, key = m.ride) {
+  if (!shipRooms || !m.grp.parent || !shipRooms.liftSpot(key, m.grp.parent, m.grp.position)) return;
+  const off = m.rideOff || [0, 0];
+  m.grp.position.x += off[0]; m.grp.position.z += off[1];
+}
 function updateCrew() {
   if (!crewMarks.length) return;
   const crew = normCrew(readJSON('shipCrew', {}));
-  const at = {};                                   // area → players there (for spreading)
-  CREW.forEach(([k]) => { const l = crew[k]; if (l && crewAnchors[l]) (at[l] = at[l] || []).push(k); });
-  for (const { k, grp } of crewMarks) {
+  const at = {};                                   // area / lift → players there (for spreading)
+  CREW.forEach(([k]) => { const l = crew[k]; if (l && (crewAnchors[l] || LIFT_KEYS.includes(l))) (at[l] = at[l] || []).push(k); });
+  for (const m of crewMarks) {
+    const { k, grp } = m;
     if (crewDrag && crewDrag.m.k === k) continue;   // the GM is dragging this one right now
     const l = crew[k], free = crewFreePos(l);
+    m.ride = null;
+    if (LIFT_KEYS.includes(l)) {                    // riding a lift: tick() keeps the figure on the car
+      const here = at[l], ang = (here.indexOf(k) / here.length) * Math.PI * 2, rr = here.length > 1 ? 3.75 * FIG_SCALE : 0;
+      m.ride = l; m.rideOff = [Math.cos(ang) * rr, Math.sin(ang) * rr];
+      grp.visible = true; rideLift(m); continue;
+    }
     if (free) { grp.visible = true; grp.position.set(...free); continue; }   // GM-dragged custom spot
     const a = l && crewAnchors[l];
     grp.visible = !!a;
@@ -910,7 +924,8 @@ const _tagPos = new THREE.Vector3();
 // ---- GM: click-and-drag a crew figure anywhere (?drag — the operator console's ship view) ----
 // Grab a figure in the perspective view and drag: it slides across a level plane at its current
 // height; hold SHIFT to raise / lower it instead. On release the spot ('free:x,y,z', ship frame)
-// goes to the operator console, which saves + syncs it like any crew location.
+// goes to the operator console, which saves + syncs it like any crew location. Over a lift shaft
+// (at any deck along it) the figure snaps onto the car and, dropped there, rides that lift.
 if (PARAMS.has('drag') && persp) {
   const el = persp.renderer.domElement, ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
   const plane = new THREE.Plane(), hit = new THREE.Vector3(), feet = new THREE.Vector3(), UPV = new THREE.Vector3(0, 1, 0);
@@ -927,7 +942,8 @@ if (PARAMS.has('drag') && persp) {
     aim(e); const m = pick(); if (!m) return;
     m.grp.getWorldPosition(feet);
     plane.setFromNormalAndCoplanarPoint(UPV, feet);
-    crewDrag = { m, lastY: e.clientY };
+    // free: the unsnapped spot under the pointer (ship frame) · ride: the lift it is snapped onto
+    crewDrag = { m, lastY: e.clientY, free: m.grp.position.clone(), ride: m.ride || null };
     persp.controls.enabled = false; el.setPointerCapture(e.pointerId); el.style.cursor = 'grabbing';
     e.preventDefault();
   }, true);
@@ -936,19 +952,24 @@ if (PARAMS.has('drag') && persp) {
     if (!crewDrag) { el.style.cursor = pick() ? 'grab' : ''; return; }
     const g = crewDrag.m.grp;
     if (e.shiftKey) {                                     // SHIFT: raise / lower
-      g.getWorldPosition(feet);
+      g.parent.localToWorld(feet.copy(crewDrag.free));
       feet.y += (crewDrag.lastY - e.clientY) * persp.controls.getDistance() * 0.0025;
       plane.setFromNormalAndCoplanarPoint(UPV, feet);
-      g.position.copy(g.parent.worldToLocal(feet.clone()));
+      crewDrag.free.copy(g.parent.worldToLocal(feet.clone()));
     } else if (ray.ray.intersectPlane(plane, hit)) {      // slide across the level plane
-      g.position.copy(g.parent.worldToLocal(hit.clone()));
+      crewDrag.free.copy(g.parent.worldToLocal(hit.clone()));
     }
     crewDrag.lastY = e.clientY;
+    // over a lift shaft: snap onto the car (tick() keeps it there while the car moves)
+    crewDrag.ride = shipRooms ? shipRooms.liftAt(g.parent, crewDrag.free, ray.ray) : null;
+    if (crewDrag.ride) { crewDrag.m.rideOff = null; rideLift(crewDrag.m, crewDrag.ride); }
+    else g.position.copy(crewDrag.free);
   });
   const drop = e => {
     if (!crewDrag) return;
-    const { m } = crewDrag, p = m.grp.position;
-    const value = 'free:' + [p.x, p.y, p.z].map(n => n.toFixed(2)).join(',');
+    const { m, ride } = crewDrag, p = crewDrag.free;
+    const value = ride || 'free:' + [p.x, p.y, p.z].map(n => n.toFixed(2)).join(',');
+    m.ride = ride;                                        // keep riding until the saved state comes back
     crewDrag = null;
     persp.controls.enabled = true; el.style.cursor = '';
     try { el.releasePointerCapture(e.pointerId); } catch (_) {}
@@ -1228,7 +1249,13 @@ function tick() {
     const pulse = 0.7 + 0.3 * Math.sin(now / 700);
     for (const ls of shieldRing.userData.arcs) ls.material.opacity = (ls.userData.baseOp || 0.6) * pulse;
   }
-  if (shipRooms) { shipRooms.tick(now / 1000); shipRooms.scaleLabels(persp.cam.position); }
+  if (shipRooms) {
+    shipRooms.tick(now / 1000); shipRooms.scaleLabels(persp.cam.position);
+    for (const m of crewMarks) {                       // lift riders follow their car (the dragged one: its preview)
+      const dragged = crewDrag && crewDrag.m === m;
+      if (dragged ? crewDrag.ride : m.ride && m.grp.visible) rideLift(m, dragged ? crewDrag.ride : m.ride);
+    }
+  }
   const tinted = TINT && paintTint(now);
   const renderStatic = tinted || staticFrames > 0;   // static views idle between changes
   if (staticFrames > 0) staticFrames--;

@@ -230,7 +230,10 @@ hologram floors like a tabletop dungeon map, in all five views:
   bridge ⇄ engine room; door frames, dashed centre lines, direction chevrons and map labels
   (which shrink as you zoom in).
 Crew can be placed in any of these (CREW LOCATIONS adds HANGAR DECK and FLIGHT DECK;
-remote `CREW <NAME> HANGAR | FLIGHTDECK`), or dragged anywhere.
+remote `CREW <NAME> HANGAR | FLIGHTDECK`), or dragged anywhere. They can also **ride a
+lift**: LIFT (RIDING) puts a player on the crew lift car in the trunk, AIRCRAFT LIFT
+(RIDING) on the aircraft lift platform (remote `CREW <NAME> LIFT | ACLIFT`); the figure
+stands on the car and moves up and down with it, in every view.
 
 **Crew indicators.** The GM places each player (Casper, Gimli, Ganbold, Ryu) on the
 CREW LOCATIONS card (DM only) — bridge, AI core, reactor, drone bay, a weapon
@@ -242,7 +245,10 @@ sharing an area spread out around it. **Drag to place:** in the GM's ship view o
 operator console, grab a figure in the perspective view and drag it anywhere — it
 slides at its current height, SHIFT+drag raises / lowers it. The spot is saved and
 synced like any location (the dropdown shows "✥ DRAGGED"); picking a location from
-the dropdown snaps the player back. The figures:
+the dropdown snaps the player back. **Dragging onto a lift:** move a figure over a lift
+shaft at any deck along it and it snaps onto the car; drop it there and it rides that
+lift (a figure on a lower deck also boards the aircraft lift when you point at it).
+Drag it back off the shaft to leave the lift. The figures:
 - **Casper** — tall, slender troll hacker: rounded hoodie hood with horns poking
   through, tusks, eyes glowing in the hood, long cloak, cyberdeck (its screen runs a
   live, scrolling terminal / hack log) + datajack cable.
